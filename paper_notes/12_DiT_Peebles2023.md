@@ -9,7 +9,7 @@
 ## 一、为什么必读
 
 - 颠覆 UNet 在扩散模型中的统治地位
-- 给出严格的 scaling law（参数 → FID）
+- 给出清晰的 scaling 规律：**前向计算量（Gflops）↑ → FID ↓**，比参数量更能预测质量
 - 直接影响 Sora、SD 3 等下一代模型设计
 - ImageNet 256 SOTA：FID 2.27
 
@@ -20,11 +20,10 @@
 | 章节 | 优先级 |
 |------|--------|
 | §1 Intro | ✅ |
-| §3 Diffusion Transformer | 🔴 核心 |
-| §3.1 Patchify | 🔴 核心 |
-| §3.2 DiT block design | 🔴 核心 |
-| §4 Experimental setup | ✅ |
-| §5 Experiments | 🔴 看 Fig 6 (scaling) |
+| §3.1 Preliminaries（沿用 ADM 的扩散设置） | ✅ |
+| §3.2 DiT Design Space（patchify、block 设计、模型尺寸） | 🔴 核心 |
+| §4 Experimental Setup（训练超参） | ✅ |
+| §5 Experiments（scaling、Gflops vs FID、SOTA 对比） | 🔴 核心 |
 
 ---
 
@@ -35,8 +34,12 @@
 1. Latent $`z \in \mathbb{R}^{4 \times 32 \times 32}`$ patchify 成 256 tokens
 2. 加 2D sinusoidal positional embedding
 3. 通过 N 层 Transformer blocks（每层用 AdaLN-Zero）
-4. Linear projection 输出 $`\epsilon`$（含均值 + 协方差）
+4. Linear projection 输出**噪声预测 $`\epsilon`$** 和**对角协方差 $`\Sigma`$**（输出通道数 = 2 × 4）
 5. Unpatchify 回 latent space
+
+**训练目标没有改**：完全沿用 ADM（Dhariwal & Nichol 2021）——线性 $`\beta`$ schedule、$`T=1000`$、$`\epsilon`$ 用 $`L_{\text{simple}}`$、$`\Sigma`$ 用 $`L_{\text{vlb}}`$。**不是** EDM。论文刻意只换架构，这样性能提升才能归因到 Transformer。
+
+训练超参：所有模型 batch 256、AdamW、恒定 lr $`10^{-4}`$、无 weight decay、EMA 0.9999。
 
 ---
 
@@ -55,49 +58,57 @@ x = x + alpha2 * MLP(modulate(LN(x), gamma2, beta2))
 
 ## 五、条件注入 4 种方式 ablation
 
-| 方式 | FID (ImageNet 256, CFG=1.5) |
-|------|------------------------------|
-| In-context | 9.62 |
-| Cross-attention | 7.59 |
-| AdaLN | 6.81 |
-| **AdaLN-Zero** | **5.55** |
+设置：DiT-XL/2，400K 步，不加 CFG（论文 Fig. 5 给出 FID 随训练步数的曲线）。
 
-AdaLN-Zero 胜出**因为 zero init 让训练稳定**，不只是 AdaLN 本身。
+| 方式 | 额外计算 | 排名 |
+|------|----------|------|
+| In-context | 可忽略 | 4（最差） |
+| Cross-attention | 约 +15% Gflops | 3 |
+| AdaLN | 最少 | 2 |
+| **AdaLN-Zero** | 最少 | **1（最好）** |
+
+AdaLN-Zero 比 AdaLN 好，说明**零初始化（block 初始为恒等映射）本身就带来明显收益**。注意这里的条件只有 t + class，信息量很小。
 
 ---
 
 ## 六、Scaling Law
 
-模型尺寸（patch size = 2）：
+4 种尺寸 × 3 种 patch size = 12 个模型，统一 400K 步、**不加 CFG**。patch size = 2 的一组：
 
-| 名字 | Params | Gflops | FID (CFG=1.5) |
-|------|--------|--------|---------------|
-| DiT-S/2 | 33M | 1.4 | 11.20 |
-| DiT-B/2 | 130M | 5.6 | 5.50 |
-| DiT-L/2 | 458M | 19.7 | 3.50 |
-| **DiT-XL/2** | **675M** | **29.1** | **2.27** |
+| 名字 | Params | Gflops | FID-50K（400K 步，无 CFG） |
+|------|--------|--------|----------------------------|
+| DiT-S/2 | 33M | 6.06 | 68.4 |
+| DiT-B/2 | 130M | 23.01 | 43.5 |
+| DiT-L/2 | 458M | 80.71 | 23.3 |
+| DiT-XL/2 | 675M | 118.64 | 19.5 |
 
-**没有看到饱和**——更大的模型继续改善（这是 SD 3 8B 的依据）。
+最终 **DiT-XL/2 训练 7M 步 + CFG（scale 1.5）→ FID 2.27**（当时 ImageNet 256 SOTA）。这个数字与上表不是同一设置。
+
+**核心结论**：
+- **Gflops 比参数量更能预测 FID**：12 个模型的 Gflops 与 FID 强相关
+- 在测试范围内**没有看到饱和**——这是 SD 3 (8B)、Sora 继续往大做的经验依据
 
 ---
 
 ## 七、Patch Size Trade-off
 
-| Patch | Tokens | FID |
-|-------|--------|-----|
-| 8 | 16 | 16.5 |
-| 4 | 64 | 6.5 |
-| **2** | **256** | **2.27** |
-| 1 | 1024 | 不可行（OOM） |
+latent 为 32×32 时，token 数 $`N = (32/p)^2`$：
 
-$`p=2`$ 是性价比甜点。
+| Patch | Tokens | 参数量 | Gflops |
+|-------|--------|--------|--------|
+| 8 | 16 | 几乎不变 | 最少 |
+| 4 | 64 | 几乎不变 | ≈ 4× |
+| **2** | **256** | 几乎不变 | ≈ 16× |
+| 1 | 1024 | — | 论文未测试 |
+
+结论：**同一模型尺寸下，patch 越小 FID 越好**（因为 Gflops 增加），而参数量几乎不变。论文只测了 8/4/2；$`p=1`$ 时序列长 4 倍、attention 计算约 16 倍，代价过高。
 
 ---
 
 ## 八、常被误读
 
 ### 1. "DiT 取代了 SD？"
-**还没**。SD 1.5/SDXL 仍是 UNet。**SD 3** 是第一个 DiT-based。DiT 的胜利是渐进的。
+**还没完全**。SD 1.5/SDXL 仍是 UNet；**SD 3** 是 SD 系列中第一个基于 DiT（MMDiT）的版本。更早的 PixArt-α（2023）已经把 DiT 用于文生图。DiT 的胜利是渐进的。
 
 ### 2. "DiT 必须用 AdaLN-Zero？"
 **不必须**，但实证最好。SD 3 用 MMDiT（dual-stream self-attn）取代纯 AdaLN-Zero。
@@ -121,7 +132,7 @@ DiT 不是简单照搬 ViT：
 1. 为什么 patch size = 2，不是 1？计算量与质量权衡
 2. AdaLN-Zero 的 6 个调制函数缺一个会怎样？做 ablation
 3. 把 DiT 扩展到 video：patchify 改 3D，attention 该用 spatial+temporal factorized 还是 full？
-4. 推导 DiT-XL/2 在 ImageNet 256 训练 7M images 的总 FLOPs
+4. 估算 DiT-XL/2 训练 7M 步（batch 256）的总训练 FLOPs（提示：一次训练迭代 ≈ 3 × 前向 Gflops）
 
 ---
 

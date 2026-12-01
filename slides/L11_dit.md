@@ -41,7 +41,7 @@ UNet 适合扩散的核心理由：
 | ResBlock 容量有限 | 难扩到 GPT-3 那种规模 |
 | FFN 在 UNet 里很短 | 但 LLM 经验显示 FFN 越深越好 |
 
-**关键洞察**：DiT 论文表明，扩散模型的 scaling law 与 LLM 类似——参数越多越好。这要求架构更**同质化**（homogeneous），而不是 UNet 这种"先收缩再扩张"。
+**关键洞察**：DiT 论文表明，扩散模型也有与 LLM 类似的 scaling 行为——**前向计算量（Gflops）越大，FID 越好**。要方便地加深、加宽、加 token，架构最好**同质化**（homogeneous），而不是 UNet 这种"先收缩再扩张"。
 
 ---
 
@@ -52,11 +52,11 @@ UNet 适合扩散的核心理由：
 ```
 1. Patchify：z (B, 4, 32, 32) → tokens (B, 256, D)
 2. Transformer blocks × N
-3. Linear head: (B, 256, D) → (B, 256, 4 * patch²)
-4. Unpatchify: (B, 256, 4*p²) → (B, 4, 32, 32)
+3. Linear head: (B, 256, D) → (B, 256, 2 * 4 * p²)
+4. Unpatchify: (B, 256, 2*4*p²) → (B, 8, 32, 32)   # 前 4 通道 = ε，后 4 通道 = Σ（见 §6.1）
 ```
 
-完全 Transformer，没有卷积。
+完全 Transformer，没有卷积（VAE 编解码器除外，它在 DiT 之外）。
 
 ---
 
@@ -72,9 +72,12 @@ tokens = linear_proj(patches)  # (B, 256, D)
 ```
 
 **$`p`$ 选 1 vs 2 vs 4**：
-- $`p=1`$：256×256 patches（计算量爆炸）
-- $`p=2`$：16×16 = 256 patches（DiT 默认）
-- $`p=4`$：8×8 = 64 patches（损失细节）
+- $`p=1`$：32×32 = 1024 tokens（attention 计算量约为 $`p=2`$ 的 16 倍；论文未测试）
+- $`p=2`$：16×16 = 256 tokens（DiT 最佳配置）
+- $`p=4`$：8×8 = 64 tokens
+- $`p=8`$：4×4 = 16 tokens
+
+token 数 $`N = (32/p)^2`$。$`p`$ 几乎不改变参数量，但显著改变计算量，进而改变质量（见 §4）。
 
 ---
 
@@ -92,16 +95,16 @@ tokens = tokens + pos_emb
 
 每个 block 含 self-attention + FFN（标准 transformer）+ **条件注入**。
 
-DiT 论文比较 4 种条件注入方式：
+DiT 论文比较 4 种条件注入方式（DiT-XL/2，训练 400K 步，FID 曲线见论文 Fig. 5）：
 
-| 方式 | 描述 | FID（ImageNet 256） |
-|------|------|---------------------|
-| In-context | 把 t, y 当 token 拼到 sequence 前 | 9.6 |
-| Cross-attention | 像 SD：用条件做 cross-attn | 7.6 |
-| AdaLN | 用条件预测 LN 的 γ, β | 6.8 |
-| **AdaLN-Zero** | AdaLN 但 γ 初始化为 0 | **5.5** |
+| 方式 | 描述 | 额外计算 | 结果排名 |
+|------|------|----------|----------|
+| In-context | 把 t, y 当 token 拼到 sequence 前 | 可忽略 | 4（最差） |
+| Cross-attention | 像 SD：用条件做 cross-attn | 约 +15% Gflops | 3 |
+| AdaLN | 用条件回归 LN 的 γ, β | 最少 | 2 |
+| **AdaLN-Zero** | AdaLN + 回归残差门控 α，且调制层零初始化 | 最少 | **1（最好）** |
 
-—— **AdaLN-Zero 胜出**。
+—— **AdaLN-Zero 胜出，且计算量最小**。注意：这里的条件只有 t 和 class label（信息量很小）。
 
 ---
 
@@ -152,24 +155,26 @@ y_emb = label_embedding(y, D)      # learned
 c = t_emb + y_emb                  # 简单相加
 ```
 
-For text-conditional（SD 3）：text embedding 通过 cross-attn 注入；time + global text token → AdaLN。
+For text-conditional（SD 3）：**不用 cross-attn**。文本 token 序列与图像 token 拼接后做联合 self-attention（MMDiT，见 §5）；timestep embedding + pooled 文本向量（CLIP）→ AdaLN 调制。
 
 ---
 
 ## §4 Scaling Properties
 
-DiT 论文最重要的 Figure 6：参数量 vs FID。
+DiT 论文训练了 4 种尺寸（S/B/L/XL）× 3 种 patch size（8/4/2）共 12 个模型，统一在 ImageNet 256 上训练 400K 步、**不加 CFG** 比较 FID-50K：
 
-| Model | Params | Gflops/sample | FID (ImageNet 256, CFG) |
-|-------|--------|---------------|-------------------------|
-| DiT-S/2 | 33M | 1.4 | 11.2 |
-| DiT-B/2 | 130M | 5.6 | 5.5 |
-| DiT-L/2 | 458M | 19.7 | 3.5 |
-| **DiT-XL/2** | **675M** | **29.1** | **2.27** |
+| Model | Params | Gflops | FID-50K（400K 步，无 CFG） |
+|-------|--------|--------|----------------------------|
+| DiT-S/2 | 33M | 6.06 | 68.4 |
+| DiT-B/2 | 130M | 23.01 | 43.5 |
+| DiT-L/2 | 458M | 80.71 | 23.3 |
+| DiT-XL/2 | 675M | 118.64 | 19.5 |
 
-—— Scaling law 严格成立，2.27 是当时 ImageNet 256 SOTA。
+最终的 **DiT-XL/2** 继续训练到 7M 步，加 CFG（scale = 1.5）后 FID = **2.27**，是当时 ImageNet 256 class-conditional 的 SOTA。注意 2.27 与上表**不是同一设置**，不能放在同一列比较。
 
-**关键启示**：从 DiT-S 到 DiT-XL 参数增 20×，FID 从 11 降到 2.3 ——**没有看到平台期**。这是 SD 3 (8B) 和 Sora 敢于继续 scale 的依据。
+**关键启示**：
+1. **决定质量的是计算量，而不是参数量**。同一尺寸下把 patch 从 8 缩到 2，参数几乎不变，但 token 数 ×16、Gflops 大幅增加，FID 显著下降。论文画出 Gflops vs FID，12 个模型几乎落在一条线上。
+2. 在所测范围内**没有看到平台期**。这是 SD 3 (8B) 和 Sora 继续往大做的经验依据。
 
 ---
 
@@ -205,12 +210,14 @@ MMDiT：text 与 image 在**同一序列**做 self-attention（双流并行）
 
 ### 6.1 训练目标
 
-DiT 用 **EDM-style** loss（不是 simplified DDPM loss）：
-- 输入归一化（preconditioning）
-- $`\sigma`$ schedule（不是 $`t`$ schedule）
-- $`D_\theta`$ prediction（不是 $`\epsilon`$）
+DiT **没有改训练目标**，完全沿用 ADM（Dhariwal & Nichol 2021，即 Improved DDPM 那套设置）：
+- 线性 $`\beta`$ schedule，$`T = 1000`$（从 $`10^{-4}`$ 到 $`2 \times 10^{-2}`$）
+- 网络同时输出 **$`\epsilon`$ 预测**和**对角协方差 $`\Sigma`$**（输出通道数 = 2 × latent 通道）
+- $`\epsilon`$ 用 $`L_{\text{simple}}`$ 训练，$`\Sigma`$ 用完整 $`L_{\text{vlb}}`$ 训练
 
-详见 paper note 09 (EDM)。
+这正是 L05 讲过的 learned variance。论文的意图很明确：**只换架构，其他不动**，这样性能提升才能归因到 Transformer。
+
+（反过来，SD 3 才同时换了架构和训练目标：MMDiT + Rectified Flow，见 L12。）
 
 ---
 
@@ -225,8 +232,9 @@ DiT 用 class-conditional CFG，所以训练时 **10% 类别替换为 NULL**（�
 ImageNet 256 训练：
 - 数据：1.3M images
 - Patch size 2，所以每图 256 tokens
-- Batch size: 256（small）→ 1024（XL）
-- 训练步数：400K（这是论文规模；SD 3 类规模需要 1M+ 步）
+- Batch size：所有模型统一 256
+- 优化器：AdamW，恒定学习率 $`10^{-4}`$，无 weight decay、无 warmup；EMA decay 0.9999
+- 训练步数：消融与 scaling 实验统一 400K 步；最终 DiT-XL/2 训练 7M 步
 
 ---
 
@@ -288,7 +296,7 @@ DiT 框架原生支持——只需调整 patchify 与 unpatchify。
 ### 必做
 1. 跑通 nb08（DiT block 实现 + AdaLN-Zero 验证）
 2. 比较 UNet 和 DiT 在同参数下的 FID（用预训练 model 测）
-3. 读 DiT paper §4 + §5（最重要部分）
+3. 读 DiT paper §3.2 + §5（最重要部分）
 
 ### 进阶
 4. 实现 video DiT 雏形：2D patchify + 3D attention
@@ -318,7 +326,7 @@ A：**对 class-conditional 是的**，对 text-conditional **不一定**。
 
 **Q3：DiT 的 patch size 越小越好吗？**
 
-A：不一定。$`p = 1`$ 让序列长度从 256 → 1024，attention $`O(N^2)`$ 变 16 倍。计算量限制下 $`p = 2`$ 最划算。
+A：在论文测试的 8/4/2 范围内，patch 越小 FID 越好（因为 Gflops 越大）。但 $`p = 1`$ 让序列长度从 256 → 1024，attention $`O(N^2)`$ 变 16 倍，论文没有测试。计算量限制下 $`p = 2`$ 是常用选择。
 
 ---
 

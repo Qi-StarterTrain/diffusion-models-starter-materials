@@ -19,7 +19,7 @@ Flow Matching (FM) 是 2023 年开始爆火、2024 年成为主流的新范式�
 
 ---
 
-## §2 直觉：从 OT 出发
+## §2 直觉：直接学一个"搬运"向量场
 
 ### 2.1 最简单的生成问题
 
@@ -137,6 +137,8 @@ u_t(x_t | x_1) = \frac{d x_t}{dt} = x_1 - x_0
 
 —— **就是简单的差向量**！
 
+> ⚠️ **时间方向约定**：本讲沿用 Lipman et al. 的约定，$`t=0`$ 是噪声、$`t=1`$ 是数据。**SD 3 论文和 diffusers 用的是相反约定**：$`z_t = (1-t)\,x_{\text{data}} + t\,\epsilon`$，$`t=1`$ 是噪声，目标是 $`\epsilon - x_{\text{data}}`$，采样时 $`t`$ 从 1 走到 0。两者只差一个 $`t \to 1-t`$ 的换元和速度的符号，读源码时注意。
+
 ---
 
 ### 5.2 训练 Loss
@@ -201,19 +203,20 @@ DDPM 的 noise prediction 可以**重写成**一种 flow matching：
 - DDPM 用 $`\bar\alpha_t`$（凸函数）
 - Rectified flow 用 $`t`$（线性）
 
-**实验显示**：linear path 在多步生成时**更直**——直线意味着 ODE 数值积分更精确（少步采样质量好）。
+**直觉**：每条**条件路径**都是直线、匀速，学到的整体 ODE 轨迹通常比 VP 路径弯曲更小，少步 Euler 积分误差更小。
+
+⚠️ 但整体轨迹**不是**严格直线：不同 $`(x_0, x_1)`$ 配对的直线会在空间中交叉，网络在交叉点只能学到它们的平均方向，于是轨迹被"掰弯"。这正是 §7.2 和 Rectified Flow 的 reflow 要解决的问题。
 
 ---
 
 ### 6.3 实证比较（SD 3 论文）
 
-| Schedule | FID (CFG=2) @ 50 steps |
-|---------|------------------------|
-| DDPM (Cosine) | 2.85 |
-| EDM | 2.45 |
-| **Rectified Flow** | **2.23** |
+SD 3 论文（Esser et al. 2024）在同一 DiT 架构下系统比较了多种训练目标和 $`t`$ 采样分布（$`\epsilon`$-pred / v-pred / EDM / Rectified Flow 等，搭配 uniform、logit-normal、cosine 等采样），在 ImageNet 和 CC12M 上按 FID、CLIP score 等指标、不同采样步数做综合排名：
 
-Flow matching 不仅简洁，在大模型规模下还更好。
+- **Rectified Flow + logit-normal $`t`$ 采样**整体排名第一
+- 同样是 Rectified Flow，换不同的 $`t`$ 采样分布，排名差别很大——**$`t`$ 采样分布的选择很关键**（见 §8）
+
+结论：Flow matching 不仅简洁，配合合适的 $`t`$ 采样，在大模型规模下也有竞争力甚至更好。
 
 ---
 
@@ -232,9 +235,15 @@ Rectified flow 用直线，但 FM 框架允许**任意路径**。
 
 ### 7.2 OT 路径
 
-最优传输路径：在 $`p_0`$ 和 $`p_1`$ 间走 Wasserstein 最短路径。
+最优传输路径：在 $`p_0`$ 和 $`p_1`$ 间走 Wasserstein-2 最短路径（McCann 位移插值）。
 
-对高斯先验，OT 路径恰好是**线性插值**（在某些情况下）—— 这是 rectified flow 选 linear 的理论支持。
+需要分清两层：
+- **条件层面**：Lipman et al. 的 "OT 条件路径"是指：给定一个数据点 $`x_1`$，从高斯 $`\mathcal{N}(0, I)`$ 到 $`\mathcal{N}(x_1, \sigma_{\min}^2 I)`$ 的 OT 映射恰好是线性插值。这是选 linear 的理论动机。
+- **整体层面**：训练时 $`x_0`$ 与 $`x_1`$ 是**独立随机配对**的，不是最优配对。由此得到的整体流**一般不是** $`p_0 \to p_1`$ 的 OT，轨迹也不是直线。
+
+缩小这个差距的两条路：
+1. **Reflow**（Liu et al. 2022）：用训好的模型生成 $`(x_0, x_1)`$ 配对，再训一次，轨迹逐步变直。
+2. **Minibatch OT 配对**（Tong et al. 2023 / Pooladian et al. 2023）：在每个 batch 内先解 OT 再配对。
 
 ---
 
@@ -244,20 +253,20 @@ Rectified flow 用直线，但 FM 框架允许**任意路径**。
 |------|------|------|
 | Linear (Rectified) | $`x_t = (1-t)x_0 + t x_1`$ | SD 3, Pi-0 |
 | VP-like | $`x_t = \alpha_t x_1 + \sigma_t \epsilon`$ | DDPM 等价 |
-| OT (Brenier map) | 最优 | 计算上昂贵 |
+| 整体 OT（需最优配对） | 无闭式 | 计算昂贵，通常只做 minibatch 近似 |
 
 实践中 linear 用得最多。
 
 ---
 
-## §8 SD 3 用的 sigmoid schedule
+## §8 SD 3 用的 logit-normal $`t`$ 采样
 
-SD 3 (Esser et al., 2024) 对训练时的 $`t`$ 采样用了非均匀分布：
+注意这**不是** noise schedule（路径仍然是线性的），而是改变训练时**抽哪些 $`t`$**。SD 3 (Esser et al., 2024) 用 logit-normal 分布：先抽 $`u \sim \mathcal{N}(m, s^2)`$，再取 $`t = \text{sigmoid}(u)`$。论文中 $`m=0, s=1`$ 表现最好。
 
 ```python
-def sd3_t_sampler(batch_size):
+def sd3_t_sampler(batch_size, m=0.0, s=1.0):
     # logit-normal sampling
-    u = torch.randn(batch_size) * 1.0  # std=1
+    u = torch.randn(batch_size) * s + m
     t = torch.sigmoid(u)  # in (0, 1)
     return t
 ```
@@ -281,7 +290,7 @@ Action Flow Matching Head → trajectory of robot actions
 ```
 
 为什么 FM 适合机器人？
-1. **少步采样**：FM 5-10 步出结果，DDPM 50 步不可接受（机器人要 20Hz 控制）
+1. **少步采样**：Pi-0 推理只积分 10 步，一次生成整段 action chunk；配合 chunk 执行可支持最高约 50Hz 的控制频率。DDPM 动辄 50-100 步则太慢
 2. **简洁实现**：直接 MSE，不需要复杂 schedule
 3. **连续动作空间天然适配**：action 不像图像有 discretization 问题
 
@@ -289,11 +298,13 @@ Action Flow Matching Head → trajectory of robot actions
 
 ### 9.2 Action chunking
 
-Pi-0 把"未来 50 步 action"作为一个 trajectory $`\mathbf{a}_{1:50} \in \mathbb{R}^{50 \times 7}`$，用 FM 一次性生成。
+Pi-0 把"未来 $`H = 50`$ 步 action"作为一个 trajectory $`\mathbf{a}_{1:50} \in \mathbb{R}^{50 \times d}`$，用 FM 一次性生成。$`d`$ 是动作维度：不同机器人维度不同，统一补零到训练数据中最大的维度。
 
 ```python
 loss = F.mse_loss(v_pred, action_chunk - noise)
 ```
+
+另外，Pi-0 训练时的 $`t`$ 也不是均匀采样，而是用偏向噪声端的 Beta 分布（与 §8 的思路相同：把训练算力放在更难的 $`t`$ 上）。
 
 **关键创新**：action 不是单帧预测，而是一段轨迹的"图像"——FM 像生图一样生 trajectory。
 
@@ -375,17 +386,19 @@ v = v_uncond + s * (v_cond - v_uncond)
 **Q1：Flow Matching 比 DDPM 一定好吗？**
 
 A：**不绝对**。
-- SD 3 用 FM 击败 SD XL，但 SD XL 也是从 DDPM 路线训出来的
-- 小数据（<100K）下 DDPM 仍可能更稳健
+- SD 3 超过 SDXL，但它同时换了架构（MMDiT）、文本编码器、数据和规模，不能全部归功于 FM。SD 3 论文中在同架构下做的受控比较（§6.3）才是更干净的证据，而且结果依赖 $`t`$ 采样分布
+- 本质上 FM（高斯先验 + 线性路径）与扩散模型只差参数化和 schedule，两者之间可以互相换算（§6.2）
 - FM 在工程上的优势（简洁、少步采样）有时比纯 FID 数字更重要
 
 ---
 
 **Q2：为什么不直接用 OT 路径而要 linear？**
 
-A：OT 路径计算昂贵（需要解 Monge-Kantorovich 问题）。Linear 是"OT 在某些假设下"的精确解，工程上"足够好"。
+A：整体 OT 需要知道 $`p_0`$ 与 $`p_1`$ 之间的最优配对，要在海量高维数据上解 Monge-Kantorovich 问题，计算昂贵。Linear 只是**条件路径**层面的 OT（见 §7.2）；配对仍是独立随机的，所以整体流不是 OT，但工程上"足够好"。
 
-近期 Rectified Flow 论文 (Liu 2022) 提出"reflow"——把训好的 FM 用作初始化，重新训以"拉直"路径，进一步逼近 OT。
+想更接近整体 OT：
+- Rectified Flow 论文 (Liu 2022) 的 **reflow**：用训好的模型从噪声生成样本，得到确定性的 $`(x_0, x_1)`$ 配对，在这些配对上重新训练。每做一次，轨迹交叉减少、路径更直，少步采样更好
+- **Minibatch OT**：在 batch 内解小规模 OT 来配对
 
 ---
 
@@ -404,7 +417,7 @@ def invert(x_1, n_steps=10):
     return x  # 这是 x_0
 ```
 
-且数值上比 DDIM Inversion 更准（无累积近似误差）。
+注意：连续 ODE 是精确可逆的，但**离散化**后仍有误差。反演用的是 $`v(x_t, t)`$ 而不是 $`v(x_{t+\Delta t}, \cdot)`$，与 DDIM Inversion 有同类近似误差，步数越少误差越大。轨迹越直，这个误差越小，所以 rectified flow 在少步反演上通常表现不错，但并非"无误差"。
 
 ---
 
