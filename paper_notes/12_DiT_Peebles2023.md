@@ -31,6 +31,10 @@
 
 **Patchify** → **N × DiT blocks** → **Linear + Unpatchify**
 
+![DiT 架构图](../slides/figures/L11_dit_architecture.png)
+
+*论文 Figure 3：左为整体架构，中为 adaLN-Zero block，右为对比的 Cross-Attention 与 In-Context 两种条件注入方式。*
+
 1. Latent $`z \in \mathbb{R}^{4 \times 32 \times 32}`$ patchify 成 256 tokens
 2. 加 2D sinusoidal positional embedding
 3. 通过 N 层 Transformer blocks（每层用 AdaLN-Zero）
