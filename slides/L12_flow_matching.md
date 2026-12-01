@@ -17,6 +17,18 @@ Flow Matching (FM) 是 2023 年开始爆火、2024 年成为主流的新范式�
 
 **核心问题**：为什么扩散模型需要"加噪 → 反向去噪"这么复杂的流程？
 
+### 本讲关键推导一览
+
+正文中用 📐 **D1**–**D5** 标出对应位置。完整证明见 `derivations/derive_07_flow_matching.md`。
+
+| # | 推导 | 结论 | 讲义位置 | derive_07 | 课上处理 |
+|---|------|------|----------|-----------|----------|
+| D1 | 连续性方程 | 向量场 $`u_t`$ 生成 $`p_t`$ ⟺ $`\partial_t p_t + \nabla\cdot(p_t u_t) = 0`$；但 $`u_t`$ 无闭式 → FM loss 算不出 | §3.2–3.3 | §2–3 | 只陈述 |
+| D2 | **边缘场 = 条件场的后验期望** | $`u_t(x) = \mathbb{E}[u_t(x \mid x_1) \mid x_t = x]`$ | §4.1 | §4.3 Lemma 1 | 讲直觉（配 §6.2 图） |
+| D3 | **CFM 与 FM 梯度等价** | $`\nabla_\theta \mathcal{L}_{\text{CFM}} = \nabla_\theta \mathcal{L}_{\text{FM}}`$ | §4.2 | §6 | 讲结论 + 一句话证明 |
+| D4 | **直线路径的条件速度** | $`x_t = (1-t)x_0 + t x_1 \Rightarrow u_t = x_1 - x_0`$ | §5.1 | §7.2–7.3 | **板书推导** |
+| D5 | **速度 / 噪声 / score 互换** | $`v = \hat{x}_1 - \hat{\epsilon} = \frac{x_t + (1-t)\nabla\log p_t(x_t)}{t}`$ | §6.2，用于 §10.3 CFG | 无（本讲 §6.2 给出） | 讲结论 |
+
 ---
 
 ## §2 直觉：直接学一个"搬运"向量场
@@ -71,6 +83,8 @@ Flow Matching 说：**为什么要绑定到 SDE？直接选一个简洁的向量
 
 ### 3.2 生成向量场
 
+> 📐 **D1 连续性方程**（derive_07 §2–3）
+
 给定路径 $`\{p_t\}`$，能"生成"它的 ODE 向量场是什么？
 
 满足 **continuity equation**：
@@ -104,9 +118,23 @@ Flow Matching 说：**为什么要绑定到 SDE？直接选一个简洁的向量
 - 边缘化：$`p_t(x) = \int p_t(x | x_1) p_{\text{data}}(x_1) dx_1`$
 - 关键定理（Lipman et al. 2023）：**学习条件向量场等价于学习边缘向量场**
 
+> 📐 **D2 边缘向量场 = 条件向量场的后验期望**（derive_07 §4.3 Lemma 1）
+
+```math
+u_t(x) = \int u_t(x \mid x_1)\, \frac{p_t(x \mid x_1)\, p_{\text{data}}(x_1)}{p_t(x)}\, dx_1 = \mathbb{E}_{x_1 \sim p(x_1 \mid x_t = x)}\big[u_t(x \mid x_1)\big]
+```
+
+证明一行：对 $`p_t(x) = \int p_t(x|x_1) p_{\text{data}}(x_1) dx_1`$ 关于 $`t`$ 求导，代入条件连续性方程，再与边缘连续性方程对比。
+
+**直觉**：在点 $`x`$ 处，所有"可能经过这里"的条件直线各自有一个速度，边缘速度就是它们按后验加权的平均。这同时解释了两个现象：
+- 直线交叉处速度被平均 → 整体轨迹弯曲（§6.2 的图）
+- $`t=0`$ 时 $`x_t`$ 与 $`x_1`$ 独立 → $`u_0(x) = \mathbb{E}[x_1] - x`$ → **1 步 Euler 采样坍缩到数据均值**（nb09）
+
 ---
 
 ### 4.2 关键定理
+
+> 📐 **D3 CFM 与 FM 梯度等价**（derive_07 §6）
 
 ```math
 \mathcal{L}_{\text{CFM}} = \mathbb{E}_{t, x_1 \sim p_{\text{data}}, x \sim p_t(\cdot | x_1)} \left[\|v_\theta(x, t) - u_t(x | x_1)\|^2\right]
@@ -115,15 +143,19 @@ Flow Matching 说：**为什么要绑定到 SDE？直接选一个简洁的向量
 **梯度上等价于** $`\mathcal{L}_{\text{FM}}`$（关于 $`\theta`$）。
 
 证明思路（Lipman 论文 §3.2）：
-- 展开两个 loss 对 $`\theta`$ 的梯度
-- 用条件期望恒等式 + Tonelli 定理
-- 多余的项与 $`\theta`$ 无关，gradient 一致
+- 把两个平方展开：$`\|v_\theta\|^2`$ 项相同；$`\|u\|^2`$ 项与 $`\theta`$ 无关
+- 只剩交叉项。由 D2，$`\mathbb{E}_{x_1, x_t}\langle v_\theta, u_t(x_t|x_1)\rangle = \mathbb{E}_{x_t}\langle v_\theta, u_t(x_t)\rangle`$
+- 所以 $`\mathcal{L}_{\text{CFM}} - \mathcal{L}_{\text{FM}}`$ 是与 $`\theta`$ 无关的常数，梯度一致
+
+**一句话版本**：MSE 回归的最优解是条件期望，而条件期望正是 D2 里的边缘场。
 
 ---
 
 ## §5 最简化：Linear Path（Rectified Flow / SD 3 用）
 
 ### 5.1 直线路径
+
+> 📐 **D4 直线路径的条件速度**（derive_07 §7.2–7.3，课后任务 3）
 
 定义条件路径为 $`x_0`$ 到 $`x_1`$ 的**直线**：
 ```math
@@ -195,9 +227,24 @@ def sample(model, n_steps=20):
 
 ### 6.2 数学等价（重要）
 
-DDPM 的 noise prediction 可以**重写成**一种 flow matching：
+DDPM 的 noise prediction 可以**重写成**一种 flow matching：noise prediction 和 velocity prediction 是同一物的不同参数化。
 
-对 VP-SDE，定义 $`v(x, t) = \dots`$（详见 derive_07），可以证明 noise prediction 和 velocity prediction 是同一物的不同参数化。
+> 📐 **D5 速度 / 噪声 / 数据 / score 互换**（以直线路径为例；derive_07 未收录，推导如下）
+
+记 $`\hat{x}_1 = \mathbb{E}[x_1 \mid x_t]`$，$`\hat{\epsilon} = \mathbb{E}[x_0 \mid x_t]`$（$`x_0`$ 即噪声 $`\epsilon`$）。由 D2，最优速度为
+```math
+v(x_t, t) = \hat{x}_1 - \hat{\epsilon}
+```
+又因 $`x_t = (1-t)\hat{\epsilon} + t\,\hat{x}_1`$（对 $`x_t`$ 取条件期望），联立解得：
+```math
+\hat{x}_1 = x_t + (1-t)\,v, \qquad \hat{\epsilon} = x_t - t\,v
+```
+再由 Tweedie 公式（$`p_t(x|x_1) = \mathcal{N}(t x_1, (1-t)^2 I)`$）：$`\nabla \log p_t(x_t) = -\hat{\epsilon}/(1-t)`$，代入得
+```math
+v(x_t, t) = \frac{x_t - \hat{\epsilon}}{t} = \frac{x_t + (1-t)\,\nabla \log p_t(x_t)}{t}
+```
+
+结论：知道 $`v`$、$`\hat\epsilon`$、$`\hat{x}_1`$、score 中任意一个，就能算出其余三个。**$`v`$ 是 score 的仿射函数**，系数只与 $`t`$ 有关，这也是 §10.3 中 CFG 可以直接作用在 $`v`$ 上的原因。
 
 **关键差别在 schedule**：
 - DDPM 用 $`\bar\alpha_t`$（凸函数）
@@ -367,7 +414,11 @@ v_cond = model(x, t, cond)
 v = v_uncond + s * (v_cond - v_uncond)
 ```
 
-—— 完全相同形式，因为 CFG 是 score 空间的线性组合，velocity 也是 score 的线性变换。
+—— 完全相同形式。由 📐 **D5**，$`v = \big(x_t + (1-t)\nabla\log p_t\big)/t`$ 是 score 的仿射函数，且系数与条件无关，所以
+```math
+v_{\text{cond}} - v_{\text{uncond}} = \frac{1-t}{t}\big(\nabla\log p_t(x|c) - \nabla\log p_t(x)\big)
+```
+在 $`v`$ 空间做 CFG 等价于在 score 空间做 CFG（L08）。
 
 ---
 
