@@ -207,6 +207,10 @@ DDPM 的 noise prediction 可以**重写成**一种 flow matching：
 
 ⚠️ 但整体轨迹**不是**严格直线：不同 $`(x_0, x_1)`$ 配对的直线会在空间中交叉，网络在交叉点只能学到它们的平均方向，于是轨迹被"掰弯"。这正是 §7.2 和 Rectified Flow 的 reflow 要解决的问题。
 
+![Flow Matching 条件路径 vs 学到的 ODE 轨迹](figures/L12_flow_matching_paths.png)
+
+*2D moons 数据上的 Rectified Flow（与 nb09 同一设置）。(a) 训练时，每对 $`(x_0, x_1)`$ 之间是直线，目标速度恒为 $`x_1 - x_0`$，随机配对使直线大量交叉。(b) 采样时，学到的 ODE 轨迹互不交叉（ODE 解唯一），代价是整体弯曲，直线度（端点距离 / 路径长度）约 0.6。*
+
 ---
 
 ### 6.3 实证比较（SD 3 论文）
