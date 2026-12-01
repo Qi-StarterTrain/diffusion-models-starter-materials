@@ -58,6 +58,15 @@ UNet 适合扩散的核心理由：
 
 完全 Transformer，没有卷积（VAE 编解码器除外，它在 DiT 之外）。
 
+![DiT 架构图](figures/L11_dit_architecture.png)
+
+*图源：Peebles & Xie, ICCV 2023, Figure 3。*
+
+读图要点：
+- **左**：整体流程。噪声 latent 经 Patchify 成 token，timestep $`t`$ 和 label $`y`$ 经 Embed 成条件向量，再过 N 个 DiT Block，最后用 Layer Norm + Linear 输出**两路结果**：Noise（$`\epsilon`$）和 $`\Sigma`$，各 32×32×4（见 §6.1）。
+- **中**：adaLN-Zero block（§3.5）。条件经 MLP 回归出 6 组参数：$`\gamma_1, \beta_1`$ 和 $`\gamma_2, \beta_2`$ 做 LN 后的 Scale/Shift，$`\alpha_1, \alpha_2`$ 在残差相加前做 Scale（门控）。
+- **右两个（灰色）**：被比较的另两种条件注入方式（§3.4）：Cross-Attention 多一层 cross-attn；In-Context 把条件当作额外 token 拼进序列。
+
 ---
 
 ### 3.2 Patchify
