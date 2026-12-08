@@ -20,6 +20,17 @@ L05-L09：所有扩散模型 = UNet + 加噪 + 去噪。
 
 UNet 时代正在结束。
 
+### 本讲关键推导一览
+
+正文中用 📐 **D1**–**D4** 标出对应位置。完整推导见 `derivations/derive_09_dit_scaling.md`。
+
+| # | 推导 | 结论 | 讲义位置 | derive_09 | 课上处理 |
+|---|------|------|----------|-----------|----------|
+| D1 | **Patchify 与计算量** | $`N = (L/p)^2`$；每 block 约 $`12Nd^2 + 2N^2d`$ 次乘加，可复现论文的 Gflops；DiT 规模下 FFN/投影占 95% 以上，所以 $`p`$ 减半时总计算量约 ×4（不是 ×16） | §3.2 | §6–7 | 讲结论，现场核对 XL/2 = 118.6 Gflops |
+| D2 | **AdaLN-Zero 初始为恒等映射** | $`\alpha = \gamma = \beta = 0 \Rightarrow x' = x`$；初始时注意力/MLP 参数梯度为 0，门控 $`\alpha`$ 先学 | §3.5 | §2 | **板书推导** |
+| D3 | **Scaling 看计算量** | FID 随 Gflops 单调下降；训练总计算 ≈ 3 × Gflops × batch × steps | §4 | §4 | 讲结论 |
+| D4 | **MMDiT 联合注意力分解** | 图像 token 的联合注意力 = self-attn 与 cross-attn 的凸组合，权重由数据决定；文本 token 也被图像更新 | §5.2 | §8 | 讲结论 + 一行公式 |
+
 ---
 
 ## §2 为什么 UNet 走到尽头
@@ -88,6 +99,20 @@ tokens = linear_proj(patches)  # (B, 256, D)
 
 token 数 $`N = (32/p)^2`$。$`p`$ 几乎不改变参数量，但显著改变计算量，进而改变质量（见 §4）。
 
+> 📐 **D1 Patchify 与计算量**（derive_09 §6–7）
+
+宽度 $`d`$、$`N`$ 个 token 的一个 Transformer block（MLP 扩张 4 倍），乘加次数约为：
+```math
+\underbrace{4Nd^2}_{QKV + \text{输出投影}} + \underbrace{8Nd^2}_{\text{MLP}} + \underbrace{2N^2 d}_{QK^\top \text{ 与 } AV} = 12Nd^2 + 2N^2 d
+```
+乘以深度即得每次前向的计算量（DiT 论文的 "Gflops" 按一次乘加计 1）。代入 DiT-XL/2（$`d = 1152`$，28 层，$`N = 256`$）：
+```math
+28 \times (12 \cdot 256 \cdot 1152^2 + 2 \cdot 256^2 \cdot 1152) \approx 118.4\text{ G}
+```
+与论文的 118.64 Gflops 基本一致（S/B/L 同样吻合）。由此得到两个结论：
+- 注意力项 $`2N^2d`$ 只占约 4%，**FFN 和投影才是大头**
+- $`p`$ 减半 → $`N`$ ×4 → 总计算量约 ×4（XL/4 的 29.05 → XL/2 的 118.64），参数量几乎不变
+
 ---
 
 ### 3.3 Position Embedding
@@ -152,6 +177,18 @@ class DiTBlock(nn.Module):
 
 **初始等价 identity** 让 DiT 像 ResNet 一样易训。
 
+> 📐 **D2 AdaLN-Zero 初始为恒等映射**（derive_09 §2）
+
+以 attention 分支为例（MLP 分支相同）：
+```math
+x' = x + \alpha_1 \odot \text{Attn}\big((1 + \gamma_1) \odot \text{LN}(x) + \beta_1\big), \qquad (\gamma_1, \beta_1, \alpha_1) = W c + b
+```
+- **前向**：$`W = 0, b = 0 \Rightarrow \alpha_1 = 0 \Rightarrow x' = x`$，整个 block 是恒等映射
+- **反向**：注意力参数的梯度带一个因子 $`\alpha_1`$，初始为 0；而 $`\partial \mathcal{L} / \partial \alpha_1 = \frac{\partial \mathcal{L}}{\partial x'} \odot \text{Attn}(\text{LN}(x)) \ne 0`$。所以一旦输出层开始回传梯度（它本身也是零初始化，第一步后就不再为 0），**最先学的是门控 $`\alpha`$**，各 block 再逐步"打开"
+- 对比 AdaLN（无 Zero）：$`\alpha \equiv 1`$，初始时每个 block 都向残差流加入随机的注意力输出，深层堆叠后初始函数远离恒等
+
+DiT 还把最后的输出线性层也初始化为 0，所以**初始网络输出恒为 0**。nb08 §3 可以直接验证 block 的恒等性。
+
 ---
 
 ### 3.6 条件 c 的构造
@@ -185,6 +222,12 @@ DiT 论文训练了 4 种尺寸（S/B/L/XL）× 3 种 patch size（8/4/2）共 1
 1. **决定质量的是计算量，而不是参数量**。同一尺寸下把 patch 从 8 缩到 2，参数几乎不变，但 token 数 ×16、Gflops 大幅增加，FID 显著下降。论文画出 Gflops vs FID，12 个模型几乎落在一条线上。
 2. 在所测范围内**没有看到平台期**。这是 SD 3 (8B) 和 Sora 继续往大做的经验依据。
 
+> 📐 **D3 Scaling 看计算量**（derive_09 §4）
+
+- **参数与计算的关系**：每个 block 的参数约 $`12d^2`$（注意力 + MLP）加 $`6d^2`$（adaLN 调制层），XL/2 为 $`18 \times 1152^2 \times 28 \approx 669\text{M}`$，与 675M 吻合。前向计算中只有 $`12d^2`$ 那部分要乘以 token 数 $`N`$（调制层每个样本只算一次）。所以**同样参数、更多 token = 更多计算**，这就是 patch size 影响质量的原因
+- **训练总计算** ≈ 3 × 前向 Gflops × batch × steps（反向约为前向的 2 倍）。DiT-XL/2：$`3 \times 118.64\text{ G} \times 256 \times 7\text{M} \approx 6.4 \times 10^{20}`$
+- 论文还发现：在相同训练总计算下，**大模型比小模型效率更高**（达到同样 FID 所需的训练计算更少）
+
 ---
 
 ## §5 MMDiT（SD 3 用）
@@ -193,14 +236,14 @@ SD 3 (Esser et al., 2024) 把 DiT 扩展为 **Multi-Modal DiT**。
 
 ### 5.1 核心差异
 
-DiT：text 进 AdaLN（只影响 LN 的 γ, β）
+DiT：条件（t、class）只进 AdaLN（影响 LN 的 γ, β 和门控 α）
 MMDiT：text 与 image 在**同一序列**做 self-attention（双流并行）
 
 ```
        Image tokens:   [img_1, img_2, ..., img_256]  (256 tokens)
-       Text tokens:    [txt_1, txt_2, ..., txt_77]   (77 tokens)
-       Joint sequence: concat → 333 tokens
-       Attention: full self-attn between all 333
+       Text tokens:    [txt_1, txt_2, ..., txt_M]    (M tokens；SD 3 中 CLIP + T5 共 154 个)
+       Joint sequence: concat → 256 + M tokens
+       Attention: full self-attn between all 256 + M
 ```
 
 但两个流**用不同的 weights**（image stream 的 W_q, W_k, W_v 与 text stream 不同）。
@@ -211,7 +254,19 @@ MMDiT：text 与 image 在**同一序列**做 self-attention（双流并行）
 
 直觉：在 cross-attn 里 text 是"second-class citizen"（只作为 K, V，不作为 Q）。MMDiT 让 text 也能 query image。
 
-实验：MMDiT 在 GenEval、T2I-CompBench 等 prompt 跟随基准上比纯 cross-attn 强。
+实验：SD 3 论文在同等规模下比较了 DiT（拼接）、CrossDiT（cross-attn）、UViT 和 MMDiT，MMDiT 在验证 loss、CLIP score 和 FID 上都最好。
+
+> 📐 **D4 MMDiT 联合注意力分解**（derive_09 §8）
+
+设图像 token 的 query 为 $`q`$，图像 keys/values 为 $`K_x, V_x`$，文本 keys/values 为 $`K_c, V_c`$。对拼接序列做 softmax：
+```math
+\text{Attn}(q, [K_x; K_c], [V_x; V_c]) = \lambda \cdot \underbrace{\text{Attn}(q, K_x, V_x)}_{\text{self-attn}} + (1 - \lambda) \cdot \underbrace{\text{Attn}(q, K_c, V_c)}_{\text{cross-attn}}, \qquad \lambda = \frac{Z_x}{Z_x + Z_c}
+```
+其中 $`Z_x = \sum_j e^{q^\top k_{x,j}/\sqrt{d}}`$，$`Z_c`$ 同理。
+
+- 对图像 token：联合注意力**恰好**是 self-attn 和 cross-attn 的凸组合，混合比例 $`\lambda`$ 由每个 token、每个 head 自己决定，不需要单独的 cross-attn 层
+- 对文本 token：它们也作为 query 去看图像，表示随图像更新。这是 cross-attn 做不到的
+- 代价：注意力项从 $`N^2 + NM`$ 变为 $`(N + M)^2`$，文本流还要有自己的一套 QKV 和 MLP 权重
 
 ---
 
