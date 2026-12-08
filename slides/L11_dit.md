@@ -103,7 +103,7 @@ token 数 $`N = (32/p)^2`$。$`p`$ 几乎不改变参数量，但显著改变计
 
 宽度 $`d`$、$`N`$ 个 token 的一个 Transformer block（MLP 扩张 4 倍），乘加次数约为：
 ```math
-\underbrace{4Nd^2}_{QKV + \text{输出投影}} + \underbrace{8Nd^2}_{\text{MLP}} + \underbrace{2N^2 d}_{QK^\top \text{ 与 } AV} = 12Nd^2 + 2N^2 d
+\underbrace{4Nd^2}_{QKV,\ \text{out proj}} + \underbrace{8Nd^2}_{\text{MLP}} + \underbrace{2N^2 d}_{QK^\top,\ AV} = 12Nd^2 + 2N^2 d
 ```
 乘以深度即得每次前向的计算量（DiT 论文的 "Gflops" 按一次乘加计 1）。代入 DiT-XL/2（$`d = 1152`$，28 层，$`N = 256`$）：
 ```math

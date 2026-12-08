@@ -69,7 +69,7 @@ f(x_\epsilon, \epsilon) = x_\epsilon
 
 CM 论文给了两种保证边界条件的做法：
 
-(a) 分段定义：$`f_\theta(x, \epsilon) = x`$，$`t > \epsilon`$ 时 $`f_\theta(x, t) = F_\theta(x, t)`$。缺点是在 $`\epsilon`$ 处不连续。
+(a) 分段定义：$`f_\theta(x, \epsilon) = x`$，$`t \gt \epsilon`$ 时 $`f_\theta(x, t) = F_\theta(x, t)`$。缺点是在 $`\epsilon`$ 处不连续。
 
 (b) skip 结构（实际使用）：
 ```math
@@ -105,7 +105,7 @@ c_{\text{in}}(t) = \frac{1}{\sqrt{t^2 + \sigma_{\text{data}}^2}}
 
 ### 4.1 训练目标
 
-设 teacher 给出 score $`s_\phi(x, t) \approx \nabla \log p_t(x)`$（或等价的去噪器 $`D_\phi`$）。离散网格 $`\epsilon = t_1 < t_2 < \dots < t_N = T`$：
+设 teacher 给出 score $`s_\phi(x, t) \approx \nabla \log p_t(x)`$（或等价的去噪器 $`D_\phi`$）。离散网格 $`\epsilon = t_1 \lt t_2 \lt \dots \lt t_N = T`$：
 
 ```math
 \mathcal{L}_{\text{CD}}^N(\theta, \theta^-; \phi) = \mathbb{E}_{n, x_0, \epsilon}\Big[\lambda(t_n)\, d\big(f_\theta(x_{t_{n+1}}, t_{n+1}),\ f_{\theta^-}(\hat{x}^\phi_{t_n}, t_n)\big)\Big]
@@ -117,7 +117,7 @@ c_{\text{in}}(t) = \frac{1}{\sqrt{t^2 + \sigma_{\text{data}}^2}}
 ```math
 \hat{x}^\phi_{t_n} = x_{t_{n+1}} + (t_n - t_{n+1}) \cdot \big(-t_{n+1}\, s_\phi(x_{t_{n+1}}, t_{n+1})\big) = x_{t_{n+1}} + (t_{n+1} - t_n)\, t_{n+1}\, s_\phi(x_{t_{n+1}}, t_{n+1})
 ```
-  （score 指向数据方向，所以从高噪声走向低噪声时是**加上** score。）用去噪器写：$`\hat{x}^\phi_{t_n} = x_{t_{n+1}} + (t_n - t_{n+1})\,\dfrac{x_{t_{n+1}} - D_\phi(x_{t_{n+1}}, t_{n+1})}{t_{n+1}}`$
+  （score 指向数据方向，所以从高噪声走向低噪声时是**加上** score。）用去噪器写：$`\hat{x}^\phi_{t_n} = x_{t_{n+1}} + (t_n - t_{n+1})\,\frac{x_{t_{n+1}} - D_\phi(x_{t_{n+1}}, t_{n+1})}{t_{n+1}}`$
 - $`\theta^-`$：目标网络参数，$`\theta^- \leftarrow \text{stopgrad}(\mu\theta^- + (1-\mu)\theta)`$
 - $`d`$：距离（L2、L1、LPIPS 等），$`\lambda`$：权重（原论文取 1）
 

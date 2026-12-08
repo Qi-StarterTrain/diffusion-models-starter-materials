@@ -22,7 +22,7 @@
 | # | 推导 | 结论 | 讲义位置 | derive_08 | 课上处理 |
 |---|------|------|----------|-----------|----------|
 | D1 | **边界条件的参数化** | $`f_\theta = c_{\text{skip}}(t)\,x + c_{\text{out}}(t)\,F_\theta`$，$`c_{\text{skip}}(\epsilon)=1, c_{\text{out}}(\epsilon)=0`$ ⇒ 边界条件对任意 $`\theta`$ 自动成立 | §3.3 | §3 | 讲结论 |
-| D2 | **局部一致 ⇒ 全局正确**（CM Thm 1） | CD loss 为 0 时，$`\sup \lVert f_\theta - f \rVert = O((\Delta t)^p)`$ | §4.4 | §4 | **板书**：误差逐段累加 |
+| D2 | **局部一致 ⇒ 全局正确**（CM Thm 1） | CD loss 为 0 时，$`\sup \Vert f_\theta - f \Vert = O((\Delta t)^p)`$ | §4.4 | §4 | **板书**：误差逐段累加 |
 | D3 | **CT 为什么不需要 teacher**（CM Thm 2） | 用无偏估计 $`-(x_t - x_0)/t^2`$ 代替 score，Euler 一步**恰好**落在 $`x_0 + t_n \epsilon`$ | §5.1 | §5 | **板书**：三行推导 |
 
 ---
@@ -50,9 +50,9 @@
 x_T ~ N(0, T² I) ──── ODE ────→ x_ε ≈ data
 ```
 
-ODE 是确定性的：给定 $`x_T`$，$`x_\epsilon`$ 唯一确定。所以存在一个**流映射**（flow map）
+ODE 是确定性的：给定 $`x_T`$，$`x_\epsilon`$ 唯一确定。所以存在一个**流映射**（flow map），把 $`(x_t, t)`$ 沿 ODE 送到 $`\epsilon`$ 时刻：
 ```math
-f(x_t, t) = x_\epsilon \quad \text{（从 } (x_t, t) \text{ 沿 ODE 走到 } \epsilon \text{）}
+f(x_t, t) = x_\epsilon
 ```
 
 **一步生成 = 学会 $`f`$**：$`x_\epsilon = f(x_T, T)`$，只需一次网络前向。
@@ -117,7 +117,7 @@ c_{\text{skip}}(t) = \frac{\sigma_{\text{data}}^2}{(t - \epsilon)^2 + \sigma_{\t
 
 ### 4.1 思路
 
-已有训好的扩散模型（teacher，给出 score $`s_\phi`$ 或去噪器 $`D_\phi`$）。在离散网格 $`\epsilon = t_1 < t_2 < \dots < t_N = T`$ 上，让 student 在**相邻两点**输出一致，相邻点之间用 teacher 走**一步** ODE 连接。
+已有训好的扩散模型（teacher，给出 score $`s_\phi`$ 或去噪器 $`D_\phi`$）。在离散网格 $`\epsilon = t_1 \lt t_2 \lt \dots \lt t_N = T`$ 上，让 student 在**相邻两点**输出一致，相邻点之间用 teacher 走**一步** ODE 连接。
 
 ---
 
@@ -310,13 +310,15 @@ Luo et al. 2023 把 CD 搬到 Stable Diffusion 上。
 
 ### 9.1 三个关键设计
 
-1. **Latent 空间**：在 SD 的 VAE latent 上做 CD（与 L09 同一思路），不用 LPIPS
-2. **Guided distillation**：teacher 走的那一步 ODE 使用**带 CFG 的**噪声预测
-   ```math
-   \tilde\epsilon = (1 + w)\,\epsilon_\phi(z_t, c) - w\,\epsilon_\phi(z_t, \varnothing)
-   ```
-   $`w`$ 在一个范围内随机采样，并作为条件输入 student。蒸馏后的 student **一次前向就包含了 CFG 的效果**，推理时不再需要两次前向
-3. **Skipping-step**：相邻点不是相差 1 个 DDPM 时间步，而是相差 $`k`$ 步（默认 $`k = 20`$），teacher 用 DDIM 等求解器一次跨过去。一致性传递所需的段数大大减少，收敛快得多
+**(1) Latent 空间**：在 SD 的 VAE latent 上做 CD（与 L09 同一思路），不用 LPIPS。
+
+**(2) Guided distillation**：teacher 走的那一步 ODE 使用**带 CFG 的**噪声预测
+```math
+\tilde\epsilon = (1 + w)\,\epsilon_\phi(z_t, c) - w\,\epsilon_\phi(z_t, \emptyset)
+```
+$`w`$ 在一个范围内随机采样，并作为条件输入 student。蒸馏后的 student **一次前向就包含了 CFG 的效果**，推理时不再需要两次前向。
+
+**(3) Skipping-step**：相邻点不是相差 1 个 DDPM 时间步，而是相差 $`k`$ 步（默认 $`k = 20`$），teacher 用 DDIM 等求解器一次跨过去。一致性传递所需的段数大大减少，收敛快得多
 
 效果：1–4 步出图（原 SD 需 25–50 步）。
 

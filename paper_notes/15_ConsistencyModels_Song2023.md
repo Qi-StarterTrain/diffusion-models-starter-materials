@@ -99,7 +99,7 @@ FID（越低越好）：
 
 关键设计：
 1. **Latent 空间**：在 SD 的 VAE latent 上做 CD
-2. **Guided distillation**：teacher 的 ODE 步用带 CFG 的噪声预测 $`(1 + w)\epsilon(z, c) - w\epsilon(z, \varnothing)`$，$`w`$ 随机采样并作为 student 的条件输入。蒸馏后一次前向即包含 CFG 效果
+2. **Guided distillation**：teacher 的 ODE 步用带 CFG 的噪声预测 $`(1 + w)\epsilon(z, c) - w\epsilon(z, \emptyset)`$，$`w`$ 随机采样并作为 student 的条件输入。蒸馏后一次前向即包含 CFG 效果
 3. **Skipping-step**：相邻点相差 $`k`$ 个时间步（默认 $`k = 20`$），teacher 用 DDIM 等求解器一次跨过，收敛快得多
 4. 结果：1–4 步出图
 
