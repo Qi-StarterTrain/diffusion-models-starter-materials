@@ -27,7 +27,7 @@ Flow Matching (FM) 是 2023 年开始爆火、2024 年成为主流的新范式�
 | D2 | **边缘场 = 条件场的后验期望** | $`u_t(x) = \mathbb{E}[u_t(x \mid x_1) \mid x_t = x]`$ | §4.1 | §4.3 Lemma 1 | 讲直觉（配 §6.2 图） |
 | D3 | **CFM 与 FM 梯度等价** | $`\nabla_\theta \mathcal{L}_{\text{CFM}} = \nabla_\theta \mathcal{L}_{\text{FM}}`$ | §4.2 | §6 | 讲结论 + 一句话证明 |
 | D4 | **直线路径的条件速度** | $`x_t = (1-t)x_0 + t x_1 \Rightarrow u_t = x_1 - x_0`$ | §5.1 | §7.2–7.3 | **板书推导** |
-| D5 | **速度 / 噪声 / score 互换** | $`v = \hat{x}_1 - \hat{\epsilon} = \frac{x_t + (1-t)\nabla\log p_t(x_t)}{t}`$ | §6.2，用于 §10.3 CFG | 无（本讲 §6.2 给出） | 讲结论 |
+| D5 | **速度 / 噪声 / score 互换** | $`v = \hat{x}_1 - \hat{\epsilon} = \frac{x_t + (1-t)\nabla\log p_t(x_t)}{t}`$ | §6.2，用于 §10.3 CFG | §7.5 | 讲结论 |
 
 ---
 
@@ -229,7 +229,7 @@ def sample(model, n_steps=20):
 
 DDPM 的 noise prediction 可以**重写成**一种 flow matching：noise prediction 和 velocity prediction 是同一物的不同参数化。
 
-> 📐 **D5 速度 / 噪声 / 数据 / score 互换**（以直线路径为例；derive_07 未收录，推导如下）
+> 📐 **D5 速度 / 噪声 / 数据 / score 互换**（以直线路径为例；一般高斯路径及 DDPM 特例见 derive_07 §7.5）
 
 记 $`\hat{x}_1 = \mathbb{E}[x_1 \mid x_t]`$，$`\hat{\epsilon} = \mathbb{E}[x_0 \mid x_t]`$（$`x_0`$ 即噪声 $`\epsilon`$）。由 D2，最优速度为
 ```math
