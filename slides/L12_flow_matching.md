@@ -218,7 +218,7 @@ def sample(model, n_steps=20):
 
 | | DDPM | Flow Matching (Rectified) |
 |---|------|----------------------------|
-| 训练目标 | $`\|\epsilon - \epsilon_\theta\|^2`$ | $`\|v_\theta - (x_1-x_0)\|^2`$ |
+| 训练目标 | $`\lVert\epsilon - \epsilon_\theta\rVert^2`$ | $`\lVert v_\theta - (x_1-x_0)\rVert^2`$ |
 | 时间 | T to 0 | 0 to 1 |
 | Schedule | $`\beta_t`$ 复杂 | 无（线性路径） |
 | 反向 | 加噪+去噪 SDE | 直接 ODE |

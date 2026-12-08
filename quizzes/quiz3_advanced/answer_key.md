@@ -134,11 +134,12 @@ CFM loss 与 FM loss 数值上差一个常数（与 $`\theta`$ 无关）：
 \mathcal{L}_{\text{CD}} = \mathbb{E}_{n, x_0, \epsilon}\bigl[d(f_\theta(x_{t_{n+1}}, t_{n+1}), f_{\theta^-}(\hat x_{t_n}, t_n))\bigr]
 ```
 
-其中 $`\hat x_{t_n}`$ 是 teacher 走一步 ODE 得到。
+其中 $`\hat x_{t_n}`$ 是 teacher 从 $`t_{n+1}`$ 沿 PF-ODE 走一步得到。
 
-**EMA teacher 作用**：
-- 学生与"自己的 EMA copy"对齐，避免 trivial 解（$`f = 0`$）
-- 类似 BYOL / DINO 的 momentum target
+**EMA teacher（目标网络）$`\theta^-`$ 的作用**：
+- 目标随 student 缓慢变化，训练更稳定；类似 DQN 的 target network、BYOL / DINO 的 momentum target
+- 注意：**防止平凡解（如 $`f \equiv`$ 常数）靠的是边界条件**（(a) 中的 $`c_{\text{skip}}, c_{\text{out}}`$），不是 EMA
+- iCT（Song & Dhariwal 2024）发现去掉 EMA、直接取 $`\theta^- = \text{stopgrad}(\theta)`$ 效果更好
 
 **(c) CT trick**：
 
@@ -147,9 +148,15 @@ CT 用"同一个 noise $`\epsilon`$，加到不同的 $`t`$ 水平上"：
 x_{t_n} = x_0 + t_n \epsilon, \quad x_{t_{n+1}} = x_0 + t_{n+1} \epsilon
 ```
 
-(同一 $`\epsilon`$！) 
+(同一 $`\epsilon`$！)
 
-这两点近似在同一 ODE 轨迹上（VE-SDE 下精确）。在 $`N \to \infty`$ 极限下 CT gradient = CD gradient。
+**为什么这样做**：把 CD 中 teacher 的 score 换成单样本无偏估计 $`\nabla \log p(x_t \mid x_0) = -(x_t - x_0)/t^2`$，代入 Euler 步：
+```math
+\hat x_{t_n} = x_{t_{n+1}} + (t_{n+1} - t_n)\, t_{n+1} \cdot \Big(-\frac{\epsilon}{t_{n+1}}\Big) = x_0 + t_n \epsilon
+```
+恰好就是同一个 $`\epsilon`$ 的低噪声版本。
+
+注意这两点**并不在同一条 PF-ODE 轨迹上**。CT 成立是因为估计是无偏的：CM 论文 Thm 2 证明，在 teacher score 精确、用 Euler 步时，$`\mathcal{L}_{\text{CD}}^N = \mathcal{L}_{\text{CT}}^N + o(\Delta t)`$。
 
 ---
 
