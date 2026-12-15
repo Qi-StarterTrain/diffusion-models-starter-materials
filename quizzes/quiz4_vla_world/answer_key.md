@@ -39,7 +39,7 @@ OpenAI 的 "world simulator" 标签属于 marketing claim。
 ### 3. Pi-0 用 FM 的工程原因
 
 至少 3 点：
-1. **少步采样**：FM 4-10 步 vs DDPM 50 步，让 50-100 Hz 控制可行
+1. **少步采样**：π0 只积分 10 步（DDPM 常需几十步以上），一次生成 50 步的 action chunk，从而支持最高 50 Hz 的控制频率
 2. **简洁实现**：linear path + MSE，没有 $`\beta`$ schedule、$`\bar\alpha`$ 等复杂数学
 3. **连续 action 自然适配**：FM 对连续 trajectory 直接处理，DDPM 通常需要离散化或额外 reparameterization
 4. **多模态分布保留**：FM 与 DDPM 都能；但 FM 在 trajectory level 更直观
@@ -52,7 +52,7 @@ OpenAI 的 "world simulator" 标签属于 marketing claim。
 | | OpenVLA discrete token | Pi-0 continuous FM |
 |---|----|----|
 | Action 精度 | 量化损失（256 bins） | 连续无损 |
-| 推理速度 | 慢（7 个 token 顺序 decode） | 快（FM 4 步 parallel） |
+| 推理速度 | 慢（7 个 token 顺序 decode，一次一步动作） | 快（10 步积分，一次生成整段 chunk） |
 | 与 LLM 集成 | 自然（共享 vocabulary） | 需要独立 head |
 | Language grounding | 强（共享 backbone） | 中等（adapter） |
 | 多模态分布 | 通过 sampling temperature | 通过 noise prior 自然给 |
@@ -131,8 +131,8 @@ def sample_action(model, obs, n_steps=4):
 
 - 50 Hz = 20 ms 控制周期
 - Single forward: 4 ms
-- 最多 $`20 / 4 = 5`$ steps
-- Pi-0 实际用 4 步（留 margin）
+- 最多 $`20 / 4 = 5`$ steps（若要求**每个控制周期**都重新采样）
+- 注：π0 实际不是这样工作的。它用 **10 步**积分，一次推理（约几十毫秒）生成 50 步的 action chunk，执行一部分后再推理；推理频率只需几 Hz，控制频率仍可达 50 Hz。所以 action chunking 才是放宽这个预算的关键（见 L17 §7.3）
 
 ---
 
