@@ -88,6 +88,10 @@ T' = 1 + 80/4 = 21,\quad H'=60,\ W'=104 \quad\Rightarrow\quad N = 21 \times 30 \
 
 同样 81 帧换成 720×1280：$`N = 21\times45\times80 = 75{,}600`$。对比 DiT-XL/2 在 256×256 图像上只有 256 个 token —— **视频的 token 数高两到三个数量级**，这是视频 DiT 的算力瓶颈。
 
+![视频 → 因果 3D VAE latent → token 序列](figures/L14_video_latent_tokens.png)
+
+读图：左边 81 帧原始视频，第 1 帧（橙色）单独编码，之后每 4 帧压成 1 个 latent 帧，得到 21 个 latent 帧；每个 latent 帧再按 $`2\times2`$ 切 patch，变成 $`30\times52`$ 个 token。第一帧对应的 token 和一张图像的 token 完全同构，这就是"图像 = 1 帧视频"。
+
 ---
 
 ## §4 骨架的演进
@@ -149,6 +153,12 @@ Imagen Video 在像素空间做，用 7 个子模型级联：1 个 base 视频�
 - 但它是"贵"而不是"不可行"：FlashAttention 让显存只随 $`N`$ 线性增长，$`N\sim 10^5`$ 的全 attention 在今天的集群上能训
 - 分解成"空间 + 时间"后，空间部分是 $`2N^2d/T'`$、时间部分是 $`2N^2d/(H'W')`$，便宜一个数量级，但任意两个"不同帧、不同位置"的 token 不能在同一层直接交互。CogVideoX 的消融显示全 3D attention 在同等算力下明显更好，于是**训练时用全 attention、推理时再做稀疏化加速**成了 2025 年的常见做法
 
+![D2 算力比与 D3 noise shift](figures/L14_attention_cost_noise_shift.png)
+
+读图：
+- **(a)** 纵轴是每个 block 里 attention 与线性层的乘加数之比 $`N/(6d)`$（双对数坐标，所以是直线）。图像 DiT 在左下角（0.04），视频模型都在虚线（两者相等）附近或上方；HunyuanVideo 720p 129 帧时 attention 已是线性层的 6 倍多
+- **(b)** 是 §5.3 的 noise shift 映射。$`k=1`$ 是对角线（不变）；token 数从 256 增加到 32,760 时 $`k\approx11.3`$，参考设置下 $`\sigma_n=0.2`$ 的"轻度加噪"要对应到 $`\sigma_m\approx0.74`$ 才算一样难
+
 ---
 
 ## §5 训练配方：以 SVD 为主线
@@ -197,7 +207,7 @@ SVD 发现：高分辨率微调时必须**把噪声分布明显往高噪声方�
 \sigma_m = \frac{k\,\sigma_n}{1 + (k-1)\,\sigma_n}
 ```
 
-$`k\gt 1`$ 时这个映射把所有 $`\sigma\in(0,1)`$ 往 1 推：训练时多抽高噪声，推理时多花步数在高噪声段。视频的 token 数是图像的上百倍，所以视频模型的 shift 普遍比图像大。
+$`k\gt 1`$ 时这个映射把所有 $`\sigma\in(0,1)`$ 往 1 推：训练时多抽高噪声，推理时多花步数在高噪声段。视频的 token 数是图像的上百倍，所以视频模型的 shift 普遍比图像大。映射曲线见 §4.4 的图 (b)。
 
 ### 5.4 图像-视频联合训练
 
