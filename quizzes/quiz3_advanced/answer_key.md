@@ -265,8 +265,8 @@ x_{t_n} = x_0 + t_n \epsilon, \quad x_{t_{n+1}} = x_0 + t_{n+1} \epsilon
 
 | | DDPM | FM | CM |
 |---|------|----|----|
-| 控制频率 | 1-5 Hz | 50-100 Hz | 100+ Hz |
-| 训练成本 | 中 | 中 | 高（需 teacher） |
+| 每个 chunk 的采样步数 | 几十–100（DDIM 约 10） | 约 10（π0） | 1–3 |
+| 训练成本 | 中 | 中 | 高（CD 需 teacher；CT 难调） |
 | 质量 | 中 | 高 | 中 |
 
 **选择 FM**：
@@ -276,7 +276,7 @@ x_{t_n} = x_0 + t_n \epsilon, \quad x_{t_{n+1}} = x_0 + t_{n+1} \epsilon
 - Pi-0 已验证可行
 
 不选 DDPM：太慢
-不选 CM：训练成本高，且需要先训好的 teacher（鸡生蛋问题）
+不选 CM（作为第一版）：CD 需要先训好一个 teacher（两阶段训练）；CT 不需要 teacher，但更难调、质量略低（L13 §5）。合理路线是先训 FM，需要更低延迟时再蒸馏成 1–3 步
 
 **(c) 评估指标 + ablation**：
 

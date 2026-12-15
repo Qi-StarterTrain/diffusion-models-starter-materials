@@ -1,327 +1,296 @@
-# L15: Sora 解剖 — 视频生成模型作为世界模拟器（W14）
+# L15: Sora 解剖 —— 视频生成模型作为"世界模拟器"？（W14）
 
-> **目标**：深入 Sora 的设计哲学与工程细节
-> **前置**：L11 (DiT), L14 (Video Diffusion)
+> **目标**：读懂 Sora 技术报告说了什么、没说什么；用开源大模型的公开配方补全细节
+> **前置**：L11 (DiT)，L12 (Flow Matching)，L14 (Video Diffusion)
 > **核心问题**：Sora 的"涌现物理"是真理解还是模式匹配？
 
 ---
 
-## §1 课程定位
+## §1 课程定位与阅读姿势
 
-Sora（2024/2 公布，2024/12 发布）是 OpenAI 的视频生成系统：
-- 60 秒 1080p 视频
-- 单 prompt 多种风格
-- "World simulator" 营销词
+Sora 时间线：
+- **2024/2**：OpenAI 发布技术报告 *Video generation models as world simulators* 和样片，最长约 1 分钟高清视频
+- **2024/12**：Sora 面向用户上线（最高 1080p、最长 20 秒）
+- **2025/9**：Sora 2 发布，同步生成音频，物理表现明显改进
 
-但 Sora **没有详细公开论文**——只有 technical report 和官方博客。本讲基于：
-1. 官方 Technical Report (2024/2)
-2. 业界逆向分析（DiT-style 架构）
-3. 开源复现：Open-Sora、CogVideoX、Mochi 等
+Sora **没有论文**，只有一篇技术报告（更像博客），没有模型规模、数据、损失细节、消融实验。所以本讲把所有信息分三级标注：
 
-> **批判性阅读**：Sora technical report 是 marketing-heavy 的，要分清"OpenAI claims" 与"实际能做"。
+| 标记 | 含义 |
+|------|------|
+| 【报告】 | 技术报告原文明确写了的 |
+| 【开源】 | Sora 没说，但开源模型的论文公开了做法（Movie Gen、HunyuanVideo、Wan 等） |
+| 【推测】 | 业界推测或我们自己的估算，**不能当事实引用** |
 
----
-
-## §2 官方 Technical Report 关键信息
-
-### 2.1 标题
-*"Video generation models as world simulators"*
-
-—— 自我定位为"世界模拟器"，暗示具身/物理意义。
-
-### 2.2 核心技术声明
-
-1. **Diffusion Transformer (DiT) backbone** —— 不是 UNet
-2. **Spacetime patches** —— 把视频拆成时空 patch tokens
-3. **Variable resolutions, durations, aspect ratios** —— 任意分辨率与时长
-4. **Recaptioning** —— 用 GPT-4V 给训练视频生成详细 caption
-
-每点都值得展开。
+> 这一讲的另一个目的是训练**批判性阅读**：分清"OpenAI 的 claim""实际能做到的"和"大家猜的"。
 
 ---
 
-## §3 Spacetime Patches
+## §2 技术报告到底说了什么【报告】
 
-### 3.1 核心想法
+报告只有几个技术要点，几乎都是"做了什么"而不是"怎么做"：
 
-视频 $`\in \mathbb{R}^{T \times H \times W \times C}`$
-→ 3D patches of size $`(p_t, p_h, p_w)`$
-→ tokens $`\in \mathbb{R}^{N \times D}`$
+1. **视频压缩网络**：把视频在时间和空间上压缩成 latent；生成的 latent 再由对应的解码器还原成像素
+2. **Spacetime latent patches**：把 latent 切成时空 patch，作为 transformer 的 token
+3. **Diffusion transformer**：Sora 是扩散模型，输入带噪 patch（和文本等条件），训练去预测干净的 patch；骨架是 transformer（DiT，L11）
+4. **Scaling**：同一 prompt、同一种子，随训练算力增加（基础算力 → 4 倍 → 32 倍）样片质量明显提升
+5. **原生尺寸训练**：不裁成正方形，直接在原始分辨率、时长、宽高比上训练；推理时可以生成 1920×1080 到 1080×1920 之间的各种尺寸
+6. **Re-captioning + prompt 扩写**：DALL·E 3 的做法用到视频上
+7. **图像/视频作为 prompt**：图生视频、向前/向后延长视频、视频编辑（SDEdit）、在两段视频之间过渡
+8. **图像生成**：单帧视频，最高 2048×2048
 
-其中 $`N = (T/p_t)(H/p_h)(W/p_w)`$。
-
-例：60s × 1080p × 30FPS = $`1800 \times 1920 \times 1080 \times 3`$
-- patch $`4 \times 32 \times 32`$: $`N = 450 \times 60 \times 33.75 = 911,250`$ tokens
-- 完整 attention $`O(N^2) \approx 10^{12}`$ → 不可行
-- 必须用 sparse/window attention
-
----
-
-### 3.2 与朴素 video DiT 区别
-
-朴素：在 latent space 做 patchify（已经 8x 下采样）
-Sora：可能用更激进的下采样
-
-具体 patch size 未公开，但从 demo 时长与显存推算：可能用 $`(p_t, p_h, p_w) = (4, 16, 16)`$。
+其他一律未公开：参数量、数据来源与规模、VAE 压缩率、patch 大小、attention 设计、训练目标的具体形式（ε / v / x 预测）、采样步数。
 
 ---
 
-### 3.3 任意分辨率/时长的实现
+## §3 Spacetime Latent Patches
 
-DiT 天然支持变 N（attention 不限长度）。Sora 的关键：
-- Patch tokenizer 不固定 (T, H, W)
-- Position embedding 用 **2D / 3D rotary** 或 **continuous (factorized)**
+### 3.1 流程【报告】
 
-实践中：
-```python
-# Pseudo
-positions_3d = torch.stack([
-    torch.arange(T).repeat_interleave(H * W),
-    torch.arange(H).repeat(T).repeat_interleave(W),
-    torch.arange(W).repeat(T * H),
-], dim=-1)
-pos_emb = RotaryEmbedding3D(positions_3d)
+```
+视频 (T, H, W, 3)
+  → 视频压缩网络 → latent (T', H', W', C)
+  → 切成时空 patch → N 个 token
+  → DiT 去噪
+  → 解码器 → 视频
 ```
 
----
+这和 L14 的"3D VAE + 视频 DiT"是同一套东西。**注意 patch 是切在压缩后的 latent 上，不是原始像素上。**
 
-## §4 Re-captioning（关键）
+### 3.2 原生尺寸训练的好处【报告】
 
-### 4.1 问题
+- 同一个模型生成横屏、竖屏、方形视频
+- 报告的对比：用正方形裁剪训练的模型经常把主体切出画面；原生宽高比训练的构图更好
+- 实现上的关键：transformer 天然接受变长序列；位置编码要能表示 $`(t, h, w)`$ 并对不同尺寸泛化（开源模型都用 3D RoPE【开源】）
+- 变长序列混在一个 batch 里训练，需要 padding + mask 或"打包"（packing，类似 NaViT）【开源】
 
-互联网视频的 caption 通常很短或不存在。模型学不到细致的 prompt understanding。
+### 3.3 一笔账：一分钟 1080p 有多少 token？【推测】
 
-### 4.2 Sora 的解决
+假设 Sora 用和开源模型一样的设置（VAE $`4\times8\times8`$，patch $`1\times2\times2`$，24fps）—— **这只是假设**：
 
-1. 训练一个"highly descriptive captioner"（疑似 GPT-4V）
-2. 对训练集每个视频生成长详细 caption
-3. 用这些 caption 训 Sora
-
-这与 **DALL-E 3** 的做法一致——"prompt quality" 是性能的根本来源之一。
-
-### 4.3 GPT-4 expansion at inference
-
-推理时：
-- 用户输入短 prompt
-- GPT-4 自动 expand 成长 caption
-- Sora 用 long caption
-
-所以用户看到的"prompt following"质量部分来自 GPT-4 expansion，不全是 Sora 自己。
-
----
-
-## §5 Sora 的"涌现"现象
-
-Tech report 列举：
-1. 3D consistency
-2. Long-range coherence and object permanence
-3. Interaction with the world（物体相互作用）
-4. Simulating digital worlds（游戏画面）
-
-这些不是显式训练的，而是**大规模训练涌现**。
-
----
-
-### 5.1 3D Consistency
-
-模型生成的"3D视角变化"看起来合理（相机绕物体走能看到不同角度）。
-
-**怀疑论**：这真的是 3D 理解吗，还是大量类似训练数据的拼凑？
-
-证据点：
-- 失败案例多：相机一旦做复杂运动，3D 一致性破坏
-- 没有显式 3D representation
-- 类似训练数据的"内推" vs 真正"外推"
-
----
-
-### 5.2 Object Permanence
-
-物体被遮挡后重新出现仍是同一物体——这是经典认知科学 benchmark。
-
-Sora 在**短时间**（<5s）下表现不错，**长时间**仍有失败。
-
----
-
-### 5.3 物理一致性
-
-- 杯子掉地：经常不破（违反物理）
-- 流体：表面合理但深度运动诡异
-- 人手：手指数错（与图像 SD 同病）
-
-→ Sora 像"高级模式匹配器"，对常见物理凑合，复杂情况经常失败。
-
----
-
-## §6 Sora 的训练规模（估算）
-
-未公开，但业界估算：
-- **数据**：上千 PB（疑似 YouTube + 自有视频）
-- **算力**：1-2 万 H100 卡训 1-3 个月
-- **参数**：3B - 10B（小于 GPT-4 但大于 SD XL）
-
-**Cost 估算**：$`50M - `$200M 训练成本。这是为什么 Sora 不开源——economic moat。
-
----
-
-## §7 Sora 的局限（官方承认）
-
-Tech report 末尾承认：
-1. **物理交互**：玻璃杯/液体的物理不准
-2. **因果关系**：可能"反因果"（如先洞后挖）
-3. **复杂运动**：长时间复杂运动失败
-4. **多对象**：5+ 个独立运动对象就乱套
-
-→ Sora **不是真正的世界模型**，是**"看起来像"的视频生成器**。
-
----
-
-## §8 开源复现
-
-### 8.1 Open-Sora (HPC-AI)
-
-中国团队，2024 年陆续放出：
-- 1.0: 16 frames @ 512×512，约 1.5B params
-- 2.0: 改进 patch size、训练策略
-- Github 开源
-
-性能：明显不如 Sora，但在学术研究上够用。
-
-### 8.2 CogVideoX (Zhipu AI, 2024)
-
-清华系，开源 video DiT：
-- 2B / 5B 两个版本
-- 6s @ 720×480
-- 支持 text-to-video 和 image-to-video
-
-### 8.3 Mochi 1 (Genmo, 2024)
-
-10B 参数的 video DiT，开源 weights：
-- 5.4s @ 480p
-- 在公开 benchmarks 上是 open-source SOTA
-
-### 8.4 LTX-Video (Lightricks, 2024)
-
-2B 参数轻量化，2 秒生成 24fps 30 帧：
-- 强调速度而非质量
-- 适合移动端部署
-
----
-
-## §9 Sora 工程要点（推测）
-
-### 9.1 Token reduction
-
-完整 attention $`O(N^2)`$ 在 N=1M 不可行。可能用：
-- **Spatial-Temporal factorization**：先 spatial attn 再 temporal
-- **Window attention**：每个 token 只看附近时空 window
-- **Hierarchical**：早期 layer 用 local，深 layer 用 global
-
-### 9.2 Patch sliding (caching)
-
-短时窗滑动：
-- 生成 frames [0, 32]
-- 滑动到 [16, 48]：复用 [16, 32] 的 KV cache，新算 [33, 48]
-- 长视频靠这个 sliding window 完成
-
-### 9.3 Quality control loop
-
-业界传闻：Sora 内部有 quality scorer，subpar 输出会自动重试。这部分官方未确认。
-
----
-
-## §10 与 VLA / Embodied 的连接（**重点**）
-
-### 10.1 Sora 是世界模型吗？
-
-**部分**。视频生成 = 隐式世界模型。
-- 缺点：没有 action 输入接口
-- 缺点：没有 state representation
-- 优点：视觉一致性强，可作为 backbone
-
-### 10.2 Action-Conditioned Video Diffusion
-
-把 Sora-like 模型加 action 输入：
-```
-Input: prev frames + action sequence
-Output: future frames
+```math
+T = 1440 \Rightarrow T' = 1 + 1439/4 \approx 361,\qquad \frac{1080}{16}\times\frac{1920}{16} \approx 68 \times 120
 ```
 
-代表：
-- **GAIA-1** (Wayve, 2023)：driving world model
-- **Genie** (DeepMind, 2024)：动作条件视频
-- **WorldDreamer / 1X World Model**：通用具身世界模型
+```math
+N \approx 361 \times 68 \times 120 \approx 2.9 \times 10^6
+```
 
-### 10.3 Sora 作为 VLA 的"输出端"？
+按 L14 D2，attention 与线性层算力之比 $`N/(6d)`$ 在 $`d`$ 为几千时是几百倍，每个去噪步都要付一遍。结论只能是：**要么 Sora 的压缩率比开源模型高得多，要么一分钟视频不是一次性全 attention 生成的**（分段、稀疏、层次化……）。具体哪种，没人知道。
 
-想象：
-- Vision-Language Model 接收 instruction
-- Sora-like decoder 生成 future video
-- 从生成的视频"读出" action
-
-这是**反向**的世界模型用法。Pi-0 等没这么做，但 Wayve、Tesla AI Day 都暗示类似方向。
+> 早先流传的"patch 4×32×32 直接切 1080p 原始像素得到 91 万 token"是错的算法：Sora 明确是在压缩后的 latent 上切 patch。
 
 ---
 
-## §11 课后任务
+## §4 Re-captioning 与 Prompt 扩写
+
+### 4.1 训练时【报告】
+
+互联网视频的原始文本（标题、描述）很短、很噪。做法与 DALL·E 3 相同：
+1. 训练一个能写**高度详细描述**的 captioner
+2. 给训练集所有视频重新写 caption
+3. 用这些长 caption 训练生成模型
+
+报告说：用详细 caption 训练，文本忠实度和整体质量都提升。
+
+### 4.2 推理时【报告】
+
+用户的 prompt 通常很短。先用 GPT 把它扩写成训练时那种详细 caption，再交给 Sora。
+
+**含义**：用户看到的"prompt following"有相当一部分来自 LLM 扩写，而不完全是生成模型自己。
+
+### 4.3 开源模型的对应做法【开源】
+
+- 用开源 VLM 训练视频 captioner，常常生成**多种长度**的 caption（短、中、长）混合训练，避免模型只认长 prompt
+- 文本编码器从 CLIP 换成 T5（CogVideoX、Wan）或多模态 LLM（HunyuanVideo），能读懂长 caption
+
+---
+
+## §5 "涌现"的模拟能力
+
+### 5.1 报告的四个 claim【报告】
+
+报告说下面这些能力**没有显式归纳偏置**（没有 3D 表示、没有物理引擎），纯粹随规模出现：
+1. **3D 一致性**：相机运动时，人和场景在 3D 空间里一致地移动
+2. **长程连贯与物体恒存**：被遮挡、离开画面的人/物再出现时保持一致
+3. **与世界交互**：画家的笔触留在画布上；人咬汉堡后留下咬痕
+4. **模拟数字世界**：生成 Minecraft 画面，同时"控制"玩家并渲染世界
+
+### 5.2 报告自己承认的局限【报告】
+
+- 不能准确模拟很多基本交互的物理，例如**玻璃破碎**
+- 吃东西等交互**不一定产生正确的物体状态变化**
+- 长视频中会出现不连贯，物体会凭空出现
+- （发布页补充）复杂场景的物理、具体的因果（咬了饼干却没有咬痕）、左右等空间细节、随时间展开的精确描述（如指定相机轨迹）都可能出错
+
+注意 §5.1 第 3 条和 §5.2 是矛盾的：**同类交互，有时对、有时错**。这是理解"涌现"的关键。
+
+### 5.3 怎么评价【推测 / 讨论】
+
+| 能力 | 评价 |
+|------|------|
+| 画质、短时一致性 | 确实随规模大幅提升 |
+| 3D 一致性 | 简单相机运动下不错；复杂运动下几何会"漂" |
+| 物体恒存 | 短时间（几秒）可以；长时间、多物体时失败多 |
+| 物理 / 因果 | 常见现象能"凑对"，罕见、需要计数或守恒的交互经常错 |
+
+一个合理的解释：模型学到的是"训练视频里常见的时空统计规律"。常见的物理（重力下落、水的大致流动）在数据里出现得多，就学得像；罕见的交互（玻璃破碎的碎片数、液体守恒）学不到。**像物理 ≠ 遵守物理**。
+
+可检验的方法：设计"反常识"或"需要精确计数/守恒"的 prompt，统计成功率，而不是只看 cherry-pick 的样片。课后任务 §10 会做。
+
+---
+
+## §6 开源模型怎么补上 Sora 没说的细节【开源】
+
+Sora 之后的一年里，多家团队公开了完整技术报告。把它们放在一起，几乎能拼出一份"标准配方"：
+
+| 模型 | 时间 | 参数 | VAE 压缩 | 骨架 / 文本注入 | 目标 |
+|------|------|------|---------|----------------|------|
+| CogVideoX | 2024/8 | 2B / 5B | $`4\times8\times8`$ | DiT，文本与视频 token 联合 attention（expert AdaLN） | v-pred（DDPM 框架） |
+| Mochi 1 | 2024/10 | 10B | $`6\times8\times8`$ | 非对称 DiT（文本流更窄） | Flow Matching |
+| Movie Gen | 2024/10 | 30B | $`8\times8\times8`$ | Llama 3 式 transformer + cross-attn | Flow Matching |
+| HunyuanVideo | 2024/12 | 13B | $`4\times8\times8`$ | 双流 → 单流（类 MMDiT） | Flow Matching |
+| LTX-Video | 2024/12 | 2B | $`8\times32\times32`$ | DiT，解码器负责最后一步去噪 | Flow Matching |
+| Wan 2.1 | 2025/2 | 1.3B / 14B | $`4\times8\times8`$ | DiT + cross-attn（umT5） | Flow Matching |
+| Open-Sora 2.0 | 2025/3 | 11B | 多种 | 类 MMDiT | Flow Matching |
+
+### 6.1 共同的配方
+
+1. **因果 3D VAE**（L14 §3）：时间压缩 4–8 倍，图像 = 单帧视频
+2. **全 3D attention 的 DiT**，3D RoPE（L14 §4.4）
+3. **Flow Matching / Rectified Flow**（L12）+ 与 token 数匹配的 **noise shift**（L14 D3）
+4. **多阶段训练**：图像 → 低分辨率短视频 → 高分辨率长视频，逐步加大 token 数
+5. **图像-视频联合训练**
+6. **数据流水线**：切镜、去水印/字幕、运动和美学打分、去重、VLM 重写 caption —— 各家技术报告里数据部分都占很大篇幅
+7. **后训练**：在少量人工精选的高质量视频上微调（Movie Gen、HunyuanVideo），部分模型再做偏好对齐
+
+### 6.2 值得单独讲的两个设计
+
+**Movie Gen**：目前最详细的大模型配方之一。30B 视频模型 + 13B 音频模型；用 Llama 3 结构的 transformer 做视频生成，说明"LLM 的架构和 scaling 经验可以直接迁移"；报告详细给出了数据、训练阶段、人评体系。
+
+**Wan 2.2（2025/7）的 MoE**：两个专家，一个负责**高噪声段**（定构图、运动），一个负责**低噪声段**（补细节），按去噪时间步切换。这正是 L14 D3 的直觉："高噪声"和"低噪声"是两件不同的事。
+
+### 6.3 成本：一个数量级的教训
+
+- Sora、Veo 的训练成本：**未公开**。网上流传的"5000 万–2 亿美元""1–2 万张 H100"都是推测，没有来源
+- Open-Sora 2.0 声称用约 **20 万美元**训练出 11B、人评接近 HunyuanVideo 的模型（224 张 H200）。这是"单次训练的算力成本"，不含数据处理、前期实验和失败的尝试
+- 教训：**开源配方 + 高质量数据 + 好的 VAE** 能用很少的算力逼近大模型。"复现 Sora 要几千万美元"的说法在 2025 年已经不成立，但前提是站在前人公开的配方上
+
+---
+
+## §7 2025 年：Sora 2 与音视频联合生成
+
+- **Veo 3**（Google，2025/5）和 **Sora 2**（OpenAI，2025/9）都能**同步生成音频**（对白、音效、环境声），这是第一代模型没有的能力
+- Sora 2 的发布材料重点强调了物理的改进，例如投篮不中时球会从篮板弹开，而不是"瞬移"进框；也承认仍会犯错
+- 同样没有论文。Sora 2 的 system card 主要讲安全措施，不讲技术
+- 开源侧：Wan 2.x 系列、HunyuanVideo 后续版本持续跟进，开源与闭源的差距在缩小
+
+> 对本课的意义：从 Sora 到 Sora 2，提升主要来自**规模、数据和后训练**，而不是新的扩散数学。你在 L01–L14 学的东西仍然是这些系统的核心。
+
+---
+
+## §8 工程要点（开源模型的做法）
+
+### 8.1 推理加速【开源】
+
+视频 DiT 推理极贵（一次 5 秒 720p 在单卡上要几分钟到几十分钟）。常见手段：
+- **步数蒸馏**：一致性蒸馏、分布匹配蒸馏（L13），把几十步降到几步
+- **CFG 蒸馏**：把有/无条件两次前向合成一次
+- **稀疏 attention**：利用训练好的模型中 attention 的局部性，推理时只算局部块（derive_10 §5）
+- **缓存**：相邻去噪步的中间特征变化很小，跳过部分层的重算
+
+### 8.2 长视频【开源 / 推测】
+
+- 双向 DiT 一次生成整段，长度受限于 token 数
+- 延长视频：以前一段末尾为条件生成下一段（报告中的"延长视频"能力；具体实现未公开）
+- **自回归视频扩散**（Diffusion Forcing、CausVid、Self Forcing）：帧间因果 + KV cache，可以流式生成，是实时交互式生成和世界模型的基础（derive_10 §9，L16）
+
+---
+
+## §9 与 VLA / Embodied 的连接
+
+### 9.1 Sora 是世界模型吗？
+
+**部分是**。视频生成模型学到了"世界通常怎么变化"的统计规律，但：
+- 没有 **action 输入**接口 —— 不能回答"如果我做 X 会怎样"
+- 没有显式**状态**表示，不能查询物体位置、速度
+- 物理/因果不可靠（§5）
+
+把 "world simulator" 理解为一个**研究方向**，而不是 Sora 已有的能力。
+
+### 9.2 加上 action：action-conditioned video generation
+
+```
+输入：过去的帧 + 动作序列
+输出：未来的帧
+```
+
+代表：GAIA-1/2（自动驾驶）、Genie 系列（可玩环境）、GameNGen（Doom）、Cosmos（物理 AI）—— L16 详述。
+
+### 9.3 反过来用：用视频生成做策略
+
+- **UniPi**（Du et al., NeurIPS 2023）：给定指令，先用视频扩散模型**生成"完成任务的视频"**，再用逆动力学模型从相邻帧推出动作
+- **GR-2**（字节，2024）：先在 3800 万视频片段上做视频生成预训练，再在机器人数据上微调，同时预测未来帧和动作（L17）
+- 核心思想：互联网视频里有大量"世界怎么变化"的知识，视频生成是把它迁移到机器人上的一条路
+
+---
+
+## §10 课后任务
 
 ### 必做
-1. 通读 Sora technical report（公开版，约 30 min）
-2. 用 Open-Sora 或 CogVideoX 生成 5 个对比视频
-3. 分析 Sora demo 中 3 个失败案例（OpenAI 自己放的）
+1. 通读 Sora 技术报告（约 30 分钟），把每一段标成【报告】中的哪一点；列出 5 个"传统论文必有、这份报告没有"的信息
+2. 用 Wan 2.1 1.3B 或 CogVideoX-2B 生成 5 个视频，其中 3 个是"需要精确物理"的 prompt（玻璃杯掉地、倒水到满、三个球碰撞），记录失败模式
+3. 读 Movie Gen 或 HunyuanVideo 技术报告的数据章节，画出数据流水线图
 
 ### 进阶
-4. 读 Open-Sora 源码，对比与你想象中的 Sora 差距
-5. 提出一个"加 action 条件"的设计 sketch
-6. 思考：为什么 Sora 不公开训练细节？（商业 vs 学术）
+4. 按 §3.3 的方法，算一下 Wan 2.1（720p 81 帧）和"一分钟 1080p"的 token 数和每步 attention 算力之比
+5. 设计一个实验，**定量**检验某个视频模型的"物体恒存"能力（提示：遮挡后计数）
+6. 提出一个"给开源视频模型加 action 条件"的设计 sketch（输入怎么编码、数据从哪来）
 
 ---
 
-## §12 FAQ
+## §11 FAQ
 
-**Q1：Sora 是 GPT-4-of-video 吗？**
+**Q1：Sora 是视频界的 GPT-4 吗？**
 
-A：**夸张**。Sora 在视频生成 SOTA，但远不像 GPT-4 在文本上那样的代际跨越。Sora 与 SVD/Pika 的差距 < GPT-4 与 GPT-3 的差距。
+A：发布时它在时长和画质上确实是明显的跳跃，但几个月内就有多家闭源（Veo、Kling 等）和开源模型（HunyuanVideo、Wan）追上或接近。更准确的说法：Sora 证明了"3D VAE + DiT + 规模"这条路线可行，之后这条路线迅速被大家复现。
 
 ---
 
-**Q2：Sora 能算 AGI？**
+**Q2：Sora 算 AGI 吗？**
 
-A：**不能**。Sora 没有：
-- 自主目标设定
-- 推理与规划
-- 与世界交互的能力
-
-它是个**好的视频生成器**，但不是 agent。把"world simulator"标签理解为营销而非技术。
+A：**不算**。Sora 没有自主目标、规划、与世界交互的能力。它是很强的视频生成器，不是 agent。
 
 ---
 
 **Q3：Sora 的"涌现"是真的吗？**
 
-A：**部分**。
-- 视觉质量涌现 ✓
-- 短时序一致性涌现 ✓
-- 物理理解涌现 ✗（很多失败案例）
-- 因果推理涌现 ✗
+A：**部分是**。
+- 画质、短时一致性随规模涌现 ✓
+- 3D 一致性、物体恒存：简单场景下 ✓，复杂/长时间 ✗
+- 物理与因果：常见现象能凑对，需要精确计数或守恒时经常错 ✗
 
-OpenAI 论文 cherry-picked 漂亮例子，但 X 上有大量 Sora 失败 demo。
+报告里的样片是精选的；要评价能力，必须看系统性的失败率。
 
 ---
 
 **Q4：复现 Sora 要多少钱？**
 
-A：业界估算 $10-50M。Open-Sora 团队几百万人民币的版本明显不如。这是 video diffusion 的"高门槛领域"。
+A：没有可靠数字。Sora 的训练成本从未公开；Open-Sora 2.0 声称 11B 模型的单次训练约 20 万美元。真正的门槛是**数据**（规模、筛选、caption）和**工程经验**，而不只是算力。
 
 ---
 
-## §13 参考资源
+## §12 参考资源
 
-- OpenAI, *Video generation models as world simulators*（**Sora technical report**）, 2024
-- Brooks et al. (OpenAI), various Sora blog posts
-- Bar-Tal et al., *Lumiere*, 2024 (Google 同期类似工作)
-- HPC-AI Tech, *Open-Sora* (开源复现)
-- Yang et al., *CogVideoX*, 2024（**最详细的 video DiT 开源论文**，必读）
+- OpenAI, *Video generation models as world simulators*（**Sora 技术报告**）, 2024
+- OpenAI, *Sora 2 System Card*, 2025
+- Polyak et al. (Meta), *Movie Gen: A Cast of Media Foundation Models*, 2024（**最详细的大模型配方，推荐**）
+- Kong et al. (Tencent), *HunyuanVideo*, 2024
+- Wan Team (Alibaba), *Wan: Open and Advanced Large-Scale Video Generative Models*, 2025
+- Yang et al. (Zhipu), *CogVideoX*, 2024
+- HaCohen et al. (Lightricks), *LTX-Video*, 2024
+- Peng et al. (HPC-AI), *Open-Sora 2.0*, 2025
+- Du et al., *Learning Universal Policies via Text-Guided Video Generation (UniPi)*, NeurIPS 2023
 
 ---
 
-> 下一讲（L16）我们深入 world model 这个概念——它不只是"高质量视频生成"。
+> 下一讲（L16）我们深入"世界模型"这个概念 —— 它不只是"高质量视频生成"，关键在于动作接口和长时 rollout。
